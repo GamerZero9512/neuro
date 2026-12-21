@@ -1,0 +1,15 @@
+{
+  "name": "neuro",
+  "description": "A single-header neural network library and CLI written in C",
+  "source": null,
+  "compak-min": 1,
+  "deps": [],
+  "exclude": [".git", "neuro", "neuro.tar.xz"],
+  "build": [["make"]],
+  "install": {
+    "bin": ["neuro"],
+    "lib": [],
+    "include": ["neuro.h"],
+    "man": {}
+  }
+}
