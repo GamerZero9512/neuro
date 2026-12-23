@@ -5,6 +5,9 @@
 #include <math.h>
 #include <string.h>
 #include <errno.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <limits.h>
 
 /* ==================== ARG PARSING ==================== */
 
@@ -99,7 +102,8 @@ int export_hidden_layer(const neuro_network *network, int layer, const char *act
   if(current->weights == NULL || current->biases == NULL) return -1;
 
   for(j = 0; j < current->neurons; j++) {
-    if(fprintf(output, "h_{%d,%d} &= \\operatorname{%s}\\left(%.17g", layer + 1, j, activation, current->biases[j]) < 0) return -1;
+    if(fprintf(output, "h_{%d,%d} &= \\operatorname{%s}\\left(%.17g", layer + 1, j, activation,
+               current->biases[j]) < 0) return -1;
 
     for(i = 0; i < current->inputs; i++) {
       if(fprintf(output, " %+.17g\\cdot ", current->weights[j * current->inputs + i]) < 0) return -1;
@@ -123,7 +127,8 @@ int export_output_layer(const neuro_network *network, const char *activation, FI
   else                           inputs = network->config.inputs;
 
   for(j = 0; j < network->config.outputs; j++) {
-    if(fprintf(output, "y_{%d} &= \\operatorname{%s}\\left(%.17g", j, activation, network->output_biases[j]) < 0) return -1;
+    if(fprintf(output, "y_{%d} &= \\operatorname{%s}\\left(%.17g", j, activation, network->output_biases[j]) < 0)
+      return -1;
 
     for(i = 0; i < inputs; i++) {
       if(fprintf(output, " %+.17g\\cdot ", network->output_weights[j * inputs + i]) < 0) return -1;
@@ -138,7 +143,8 @@ int export_output_layer(const neuro_network *network, const char *activation, FI
   return 0;
 }
 
-int neuro_network_export_latex(const neuro_network *network, const char *activation, const char *output_activation, FILE *output) {
+int neuro_network_export_latex(const neuro_network *network, const char *activation, const char *output_activation,
+                               FILE *output) {
   int i;
 
   if(network == NULL || activation == NULL || output == NULL) return -1;
@@ -166,8 +172,8 @@ int log_func(neuro_network *n, int epoch, int epochs, double loss, double rate, 
   if(epochs) printf("epoch %d/%d | loss %.12f | rate %.8f | error %.12f", epoch, epochs, loss, rate, error);
   else       printf("epoch %d | loss %.12f | rate %.8f | error %.12f", epoch, loss, rate, error);
   if(epoch % 500 == 0) {
-    neuro_save(n, modelFile);
-    printf("  saved to '%s'", modelFile);
+    if(neuro_save(n, modelFile)) printf("  saved to '%s'", modelFile);
+    else                         printf("  failed to save '%s'", modelFile);
   }
   fputc('\n', stdout);
   return 1;
@@ -207,6 +213,15 @@ int main(int argc, char **argv) {
     config.activation_derivative        = neuro_linear;
     config.output_activation            = neuro_linear;
     config.output_activation_derivative = neuro_linear;
+    /* Some safe defaults for mathematical approximations */
+    config.neurons = 16;
+    config.layers = 2;
+    config.inputs = 1;
+    config.outputs = 1;
+    config.rate = 0.001;
+    config.decay = 0.0001;
+    config.weight_decay = 0.01;
+    config.optimiser = NEURO_SGD;
     ARGP_INITIAL
       case 'h':
         printf("neuro init: initialise a new network\n"
@@ -214,15 +229,18 @@ int main(int argc, char **argv) {
                "usage: %s init [flags] filename\n"
                "\n"
                "flags:\n"
-               "  -h          show this help message\n"
-               "  -n neurons  set the amount of neurons per hidden layer\n"
-               "  -l layers   set the amount of hidden layers\n"
-               "  -i inputs   set the amount of inputs\n"
-               "  -o outputs  set the amount of outputs\n"
-               "  -r rate     set initial learning rate\n"
-               "  -d rate     set decay rate of learning rate\n"
+               "  -h            show this help message\n"
+               "  -n neurons    set the amount of neurons per hidden layer\n"
+               "  -l layers     set the amount of hidden layers\n"
+               "  -i inputs     set the amount of inputs\n"
+               "  -o outputs    set the amount of outputs\n"
+               "  -r rate       set initial learning rate\n"
+               "  -d rate       set decay rate of learning rate\n"
+               "  -w rate       set weight decay rate for adam\n"
+               "  -O optimiser  set the training optimiser\n"
+               "  -s seed       set the seed for parameter generation\n"
                "\n"
-               "note: all flags except '-h' are mandatory\n", argv[0]);
+               "note: optimiser must be one of: sgd, adam, adamw\n", argv[0]);
         return 0;
       case 'n':
         ARGP_GETARG
@@ -248,6 +266,24 @@ int main(int argc, char **argv) {
         ARGP_GETARG
         config.decay = atof(output);
         break;
+      case 'w':
+        ARGP_GETARG
+        config.weight_decay = atof(output);
+        break;
+      case 'O':
+        ARGP_GETARG
+        if(!strcmp(output, "sgd") || !strcmp(output, "SGD")) config.optimiser = NEURO_SGD;
+        else if(!strcmp(output, "adam") || !strcmp(output, "Adam")) config.optimiser = NEURO_ADAM;
+        else if(!strcmp(output, "adamw") || !strcmp(output, "AdamW")) config.optimiser = NEURO_ADAMW;
+        else {
+          fprintf(stderr, "unrecognised optimiser: '%s'\n", output);
+          return 1;
+        }
+        break;
+      case 's':
+        ARGP_GETARG
+        srand(atoi(output));
+        break;
     ARGP_FINAL
     ARGP_GETFILENAME("output")
     if(!input) {
@@ -264,6 +300,7 @@ int main(int argc, char **argv) {
     }
     return 0;
   } else if(!strcmp(argv[1], "config")) {
+    char *optimiser;
     ARGP_INITIAL
       case 'h':
         printf("neuro config: show model configuration\n"
@@ -284,6 +321,13 @@ int main(int argc, char **argv) {
       return 1;
     }
 
+    switch(network.config.optimiser) {
+      case NEURO_SGD:   optimiser = "SGD";       break;
+      case NEURO_ADAM:  optimiser = "Adam";      break;
+      case NEURO_ADAMW: optimiser = "AdamW";     break;
+      default:          optimiser = "<unknown>"; break;
+    }
+
     printf("model '%s' configuration:\n"
            "   neurons per layer: %d\n"
            "       hidden layers: %d\n"
@@ -291,10 +335,14 @@ int main(int argc, char **argv) {
            "             outputs: %d\n"
            "  initial learn rate: %g\n"
            "    learn decay rate: %g\n"
-           "    total parameters: %d\n",
-      input, network.config.neurons, network.config.layers, network.config.inputs, network.config.outputs, network.config.rate, network.config.decay,
-      (network.config.inputs * network.config.neurons + network.config.neurons) + (network.config.layers - 1) * (network.config.neurons *
-      network.config.neurons + network.config.neurons) + (network.config.neurons * network.config.outputs + network.config.outputs));
+           "    total parameters: %zu\n"
+           "           optimiser: %s\n"
+           "   weight decay rate: %g\n",
+      input, network.config.neurons, network.config.layers, network.config.inputs, network.config.outputs,
+      network.config.rate, network.config.decay,
+      (network.config.inputs * network.config.neurons + network.config.neurons) + (network.config.layers - 1) *
+      (network.config.neurons * network.config.neurons + network.config.neurons) + (network.config.neurons *
+      network.config.outputs + network.config.outputs), optimiser, network.config.weight_decay);
     return 0;
   } else if(!strcmp(argv[1], "predict")) {
     neuro_activation_fn activation = neuro_tanh, output_activation = neuro_linear;
@@ -310,35 +358,47 @@ int main(int argc, char **argv) {
                "  -a activation    set the activation function\n"
                "  -o activation    set the output layer activation function\n"
                "\n"
-               "note: activation must be one of: linear, relu, leakyrelu, sigmoid, tanh, softsign, elu, selu, gelu, silu, mish\n", argv[0]);
+               "note: activation must be one of: linear, relu, leakyrelu, sigmoid, tanh, softsign, elu, selu, gelu,"
+               "silu, mish\n", argv[0]);
         return 0;
       case 'a':
         ARGP_GETARG
-             if(!strcmp(output, "linear"))    { activation = neuro_linear;    derivative = neuro_linear_derivative;    }
-        else if(!strcmp(output, "relu"))      { activation = neuro_relu;      derivative = neuro_relu_derivative;      }
-        else if(!strcmp(output, "leakyrelu")) { activation = neuro_leakyrelu; derivative = neuro_leakyrelu_derivative; }
-        else if(!strcmp(output, "sigmoid"))   { activation = neuro_sigmoid;   derivative = neuro_sigmoid_derivative;   }
-        else if(!strcmp(output, "tanh"))      { activation = neuro_tanh;      derivative = neuro_tanh_derivative;      }
-        else if(!strcmp(output, "softsign"))  { activation = neuro_softsign;  derivative = neuro_softsign_derivative;  }
-        else if(!strcmp(output, "elu"))       { activation = neuro_elu;       derivative = neuro_elu_derivative;       }
-        else if(!strcmp(output, "selu"))      { activation = neuro_selu;      derivative = neuro_selu_derivative;      }
-        else if(!strcmp(output, "gelu"))      { activation = neuro_gelu;      derivative = neuro_gelu_derivative;      }
-        else if(!strcmp(output, "silu"))      { activation = neuro_silu;      derivative = neuro_silu_derivative;      }
-        else if(!strcmp(output, "mish"))      { activation = neuro_mish;      derivative = neuro_mish_derivative;      }
+             if(!strcmp(output, "linear"))   {activation = neuro_linear;    derivative = neuro_linear_derivative;   }
+        else if(!strcmp(output, "relu"))     {activation = neuro_relu;      derivative = neuro_relu_derivative;     }
+        else if(!strcmp(output, "leakyrelu")){activation = neuro_leakyrelu; derivative = neuro_leakyrelu_derivative;}
+        else if(!strcmp(output, "sigmoid"))  {activation = neuro_sigmoid;   derivative = neuro_sigmoid_derivative;  }
+        else if(!strcmp(output, "tanh"))     {activation = neuro_tanh;      derivative = neuro_tanh_derivative;     }
+        else if(!strcmp(output, "softsign")) {activation = neuro_softsign;  derivative = neuro_softsign_derivative; }
+        else if(!strcmp(output, "elu"))      {activation = neuro_elu;       derivative = neuro_elu_derivative;      }
+        else if(!strcmp(output, "selu"))     {activation = neuro_selu;      derivative = neuro_selu_derivative;     }
+        else if(!strcmp(output, "gelu"))     {activation = neuro_gelu;      derivative = neuro_gelu_derivative;     }
+        else if(!strcmp(output, "silu"))     {activation = neuro_silu;      derivative = neuro_silu_derivative;     }
+        else if(!strcmp(output, "mish"))     {activation = neuro_mish;      derivative = neuro_mish_derivative;     }
         break;
       case 'o':
         ARGP_GETARG
-             if(!strcmp(output, "linear"))    { output_activation = neuro_linear;    output_derivative = neuro_linear_derivative;    }
-        else if(!strcmp(output, "relu"))      { output_activation = neuro_relu;      output_derivative = neuro_relu_derivative;      }
-        else if(!strcmp(output, "leakyrelu")) { output_activation = neuro_leakyrelu; output_derivative = neuro_leakyrelu_derivative; }
-        else if(!strcmp(output, "sigmoid"))   { output_activation = neuro_sigmoid;   output_derivative = neuro_sigmoid_derivative;   }
-        else if(!strcmp(output, "tanh"))      { output_activation = neuro_tanh;      output_derivative = neuro_tanh_derivative;      }
-        else if(!strcmp(output, "softsign"))  { output_activation = neuro_softsign;  output_derivative = neuro_softsign_derivative;  }
-        else if(!strcmp(output, "elu"))       { output_activation = neuro_elu;       output_derivative = neuro_elu_derivative;       }
-        else if(!strcmp(output, "selu"))      { output_activation = neuro_selu;      output_derivative = neuro_selu_derivative;      }
-        else if(!strcmp(output, "gelu"))      { output_activation = neuro_gelu;      output_derivative = neuro_gelu_derivative;      }
-        else if(!strcmp(output, "silu"))      { output_activation = neuro_silu;      output_derivative = neuro_silu_derivative;      }
-        else if(!strcmp(output, "mish"))      { output_activation = neuro_mish;      output_derivative = neuro_mish_derivative;      }
+             if(!strcmp(output, "linear"))   {output_activation = neuro_linear;
+                                              output_derivative = neuro_linear_derivative;}
+        else if(!strcmp(output, "relu"))     {output_activation = neuro_relu;
+                                              output_derivative = neuro_relu_derivative;}
+        else if(!strcmp(output, "leakyrelu")){output_activation = neuro_leakyrelu;
+                                              output_derivative = neuro_leakyrelu_derivative;}
+        else if(!strcmp(output, "sigmoid"))  {output_activation = neuro_sigmoid;
+                                              output_derivative = neuro_sigmoid_derivative;}
+        else if(!strcmp(output, "tanh"))     {output_activation = neuro_tanh;
+                                              output_derivative = neuro_tanh_derivative;}
+        else if(!strcmp(output, "softsign")) {output_activation = neuro_softsign;
+                                              output_derivative = neuro_softsign_derivative;}
+        else if(!strcmp(output, "elu"))      {output_activation = neuro_elu;
+                                              output_derivative = neuro_elu_derivative;}
+        else if(!strcmp(output, "selu"))     {output_activation = neuro_selu;
+                                              output_derivative = neuro_selu_derivative;}
+        else if(!strcmp(output, "gelu"))     {output_activation = neuro_gelu;
+                                              output_derivative = neuro_gelu_derivative;}
+        else if(!strcmp(output, "silu"))     {output_activation = neuro_silu;
+                                              output_derivative = neuro_silu_derivative;}
+        else if(!strcmp(output, "mish"))     {output_activation = neuro_mish;
+                                              output_derivative = neuro_mish_derivative;}
         break;
     ARGP_FINAL
     if(!input) {
@@ -463,35 +523,47 @@ int main(int argc, char **argv) {
                "  -l number        set lower bound of training samples\n"
                "  -e epochs        set the amount of training epochs\n"
                "\n"
-               "note: activation must be one of: linear, relu, leakyrelu, sigmoid, tanh, softsign, elu, selu, gelu, silu, mish\n", argv[0]);
+               "note: activation must be one of: linear, relu, leakyrelu, sigmoid, tanh, softsign, elu, selu, gelu, "
+               "silu, mish\n", argv[0]);
         return 0;
       case 'a':
         ARGP_GETARG
-             if(!strcmp(output, "linear"))    { activation = neuro_linear;    derivative = neuro_linear_derivative;    }
-        else if(!strcmp(output, "relu"))      { activation = neuro_relu;      derivative = neuro_relu_derivative;      }
-        else if(!strcmp(output, "leakyrelu")) { activation = neuro_leakyrelu; derivative = neuro_leakyrelu_derivative; }
-        else if(!strcmp(output, "sigmoid"))   { activation = neuro_sigmoid;   derivative = neuro_sigmoid_derivative;   }
-        else if(!strcmp(output, "tanh"))      { activation = neuro_tanh;      derivative = neuro_tanh_derivative;      }
-        else if(!strcmp(output, "softsign"))  { activation = neuro_softsign;  derivative = neuro_softsign_derivative;  }
-        else if(!strcmp(output, "elu"))       { activation = neuro_elu;       derivative = neuro_elu_derivative;       }
-        else if(!strcmp(output, "selu"))      { activation = neuro_selu;      derivative = neuro_selu_derivative;      }
-        else if(!strcmp(output, "gelu"))      { activation = neuro_gelu;      derivative = neuro_gelu_derivative;      }
-        else if(!strcmp(output, "silu"))      { activation = neuro_silu;      derivative = neuro_silu_derivative;      }
-        else if(!strcmp(output, "mish"))      { activation = neuro_mish;      derivative = neuro_mish_derivative;      }
+             if(!strcmp(output, "linear"))    { activation = neuro_linear;    derivative = neuro_linear_derivative;   }
+        else if(!strcmp(output, "relu"))      { activation = neuro_relu;      derivative = neuro_relu_derivative;     }
+        else if(!strcmp(output, "leakyrelu")) { activation = neuro_leakyrelu; derivative = neuro_leakyrelu_derivative;}
+        else if(!strcmp(output, "sigmoid"))   { activation = neuro_sigmoid;   derivative = neuro_sigmoid_derivative;  }
+        else if(!strcmp(output, "tanh"))      { activation = neuro_tanh;      derivative = neuro_tanh_derivative;     }
+        else if(!strcmp(output, "softsign"))  { activation = neuro_softsign;  derivative = neuro_softsign_derivative; }
+        else if(!strcmp(output, "elu"))       { activation = neuro_elu;       derivative = neuro_elu_derivative;      }
+        else if(!strcmp(output, "selu"))      { activation = neuro_selu;      derivative = neuro_selu_derivative;     }
+        else if(!strcmp(output, "gelu"))      { activation = neuro_gelu;      derivative = neuro_gelu_derivative;     }
+        else if(!strcmp(output, "silu"))      { activation = neuro_silu;      derivative = neuro_silu_derivative;     }
+        else if(!strcmp(output, "mish"))      { activation = neuro_mish;      derivative = neuro_mish_derivative;     }
         break;
       case 'o':
         ARGP_GETARG
-             if(!strcmp(output, "linear"))    { output_activation = neuro_linear;    output_derivative = neuro_linear_derivative;    }
-        else if(!strcmp(output, "relu"))      { output_activation = neuro_relu;      output_derivative = neuro_relu_derivative;      }
-        else if(!strcmp(output, "leakyrelu")) { output_activation = neuro_leakyrelu; output_derivative = neuro_leakyrelu_derivative; }
-        else if(!strcmp(output, "sigmoid"))   { output_activation = neuro_sigmoid;   output_derivative = neuro_sigmoid_derivative;   }
-        else if(!strcmp(output, "tanh"))      { output_activation = neuro_tanh;      output_derivative = neuro_tanh_derivative;      }
-        else if(!strcmp(output, "softsign"))  { output_activation = neuro_softsign;  output_derivative = neuro_softsign_derivative;  }
-        else if(!strcmp(output, "elu"))       { output_activation = neuro_elu;       output_derivative = neuro_elu_derivative;       }
-        else if(!strcmp(output, "selu"))      { output_activation = neuro_selu;      output_derivative = neuro_selu_derivative;      }
-        else if(!strcmp(output, "gelu"))      { output_activation = neuro_gelu;      output_derivative = neuro_gelu_derivative;      }
-        else if(!strcmp(output, "silu"))      { output_activation = neuro_silu;      output_derivative = neuro_silu_derivative;      }
-        else if(!strcmp(output, "mish"))      { output_activation = neuro_mish;      output_derivative = neuro_mish_derivative;      }
+             if(!strcmp(output, "linear"))   {output_activation = neuro_linear;
+                                              output_derivative = neuro_linear_derivative;}
+        else if(!strcmp(output, "relu"))     {output_activation = neuro_relu;
+                                              output_derivative = neuro_relu_derivative;}
+        else if(!strcmp(output, "leakyrelu")){output_activation = neuro_leakyrelu;
+                                              output_derivative = neuro_leakyrelu_derivative;}
+        else if(!strcmp(output, "sigmoid"))  {output_activation = neuro_sigmoid;
+                                              output_derivative = neuro_sigmoid_derivative;}
+        else if(!strcmp(output, "tanh"))     {output_activation = neuro_tanh;
+                                              output_derivative = neuro_tanh_derivative;}
+        else if(!strcmp(output, "softsign")) {output_activation = neuro_softsign;
+                                              output_derivative = neuro_softsign_derivative;}
+        else if(!strcmp(output, "elu"))      {output_activation = neuro_elu;
+                                              output_derivative = neuro_elu_derivative;}
+        else if(!strcmp(output, "selu"))     {output_activation = neuro_selu;
+                                              output_derivative = neuro_selu_derivative;}
+        else if(!strcmp(output, "gelu"))     {output_activation = neuro_gelu;
+                                              output_derivative = neuro_gelu_derivative;}
+        else if(!strcmp(output, "silu"))     {output_activation = neuro_silu;
+                                              output_derivative = neuro_silu_derivative;}
+        else if(!strcmp(output, "mish"))     {output_activation = neuro_mish;
+                                              output_derivative = neuro_mish_derivative;}
         break;
       case 's':
         ARGP_GETARG
@@ -545,7 +617,7 @@ int main(int argc, char **argv) {
       size_t sample, index;
 
       /* Validate training parameters */
-      if(samples == 0 || samples > INT_MAX || !isfinite(lower) || !isfinite(upper) || lower >= upper) {
+      if(epochs < 0 || samples == 0 || samples > INT_MAX || !isfinite(lower) || !isfinite(upper) || lower >= upper) {
         fprintf(stderr, "invalid training parameters\n");
         goto cleanup;
       }
@@ -559,7 +631,8 @@ int main(int argc, char **argv) {
       }
 
       /* Prevent allocation size overflow */
-      if(samples > SIZE_MAX / sizeof(double) / (size_t)input_count || samples > SIZE_MAX / sizeof(double) / (size_t)output_count) {
+      if(samples > SIZE_MAX / sizeof(double) / (size_t)input_count ||
+         samples > SIZE_MAX / sizeof(double) / (size_t)output_count) {
         fprintf(stderr, "too many training samples\n");
         goto cleanup;
       }

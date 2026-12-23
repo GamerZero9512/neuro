@@ -8,26 +8,36 @@
 typedef double (*neuro_activation_fn)(double);
 typedef double (*neuro_derivative_fn)(double);
 
+typedef enum {
+  NEURO_SGD,
+  NEURO_ADAM,
+  NEURO_ADAMW
+} neuro_optimiser;
+
 typedef struct {
   int neurons, layers, inputs, outputs;
-  double rate, decay;
+  double rate, decay, weight_decay;
 
   neuro_activation_fn activation;
   neuro_derivative_fn activation_derivative;
 
   neuro_activation_fn output_activation;
   neuro_derivative_fn output_activation_derivative;
+
+  neuro_optimiser optimiser;
 } neuro_config;
 
 typedef struct {
   int inputs, neurons;
-  double *weights, *biases, *outputs, *preactivations, *deltas;
+  double *weights, *biases, *outputs, *preactivations, *deltas, *weights_m, *weights_v, *biases_m, *biases_v;
 } neuro_layer;
 
 typedef struct {
   neuro_config config;
   neuro_layer *hidden;
-  double *output_weights, *output_biases, *output_values, *output_deltas, *input_buffer, *output_preactivations;
+  double *output_weights, *output_biases, *output_values, *output_deltas, *input_buffer, *output_preactivations,
+         *output_weights_m, *output_weights_v, *output_biases_m, *output_biases_v;
+  size_t optimiser_step;
 } neuro_network;
 
 typedef struct {
@@ -71,13 +81,16 @@ void neuro_free(neuro_network *network);
 int neuro_predict(neuro_network *network, const double *input, double *output);
 
 /* Training */
-int neuro_train(neuro_network *n, const double *inputs, const double *expected_outputs, int samples, int epochs, neuro_log_fn log_function);
-int neuro_trainInfinite(neuro_network *n, const double *inputs, const double *expected_outputs, int samples, neuro_log_fn log_function);
+int neuro_train(neuro_network *n, const double *inputs, const double *expected_outputs, int samples, int epochs,
+                neuro_log_fn log_function);
+int neuro_trainInfinite(neuro_network *n, const double *inputs, const double *expected_outputs, int samples,
+                        neuro_log_fn log_function);
 
 /* Persistence */
 int neuro_save(const neuro_network *network, const char *path);
-int neuro_load(neuro_network *network, const char *path, neuro_activation_fn activation, neuro_derivative_fn activation_derivative,
-               neuro_activation_fn output_activation, neuro_derivative_fn output_activation_derivative);
+int neuro_load(neuro_network *network, const char *path, neuro_activation_fn activation,
+               neuro_derivative_fn activation_derivative, neuro_activation_fn output_activation,
+               neuro_derivative_fn output_activation_derivative);
 
 /* ==================== IMPLEMENTATION ==================== */
 
@@ -94,14 +107,20 @@ int neuro_load(neuro_network *network, const char *path, neuro_activation_fn act
 /* ==================== PRIVATE ==================== */
 
 #define NEURO_MAGIC 0x4E455552u /* "NEUR" */
-#define NEURO_VERSION 1u
+#define NEURO_VERSION 2u
+/*
+  NEURO_VERSION changelog:
+  1  Initial release
+  2  Added Adam and AdamW, optimiser state is stored in the network file
+*/
 
 static double neuro_random(double min, double max) {
   return min + ((double)rand() / (double)RAND_MAX) * (max - min);
 }
 
 static int neuro_valid_config(const neuro_config *c) {
-  return c && c->neurons > 0 && c->layers > 0 && c->inputs > 0 && c->outputs > 0 && c->rate > 0.0 && c->decay >= 0.0 && c->activation &&
+  return c && c->neurons > 0 && c->layers > 0 && c->inputs > 0 && c->outputs > 0 && c->rate > 0.0 && c->decay >= 0.0 &&
+         c->weight_decay >= 0.0 && c->optimiser >= NEURO_SGD && c->optimiser <= NEURO_ADAMW && c->activation &&
          c->activation_derivative && c->output_activation && c->output_activation_derivative;
 }
 
@@ -117,6 +136,10 @@ static void neuro_free_layer(neuro_layer *layer) {
   free(layer->outputs);
   free(layer->preactivations);
   free(layer->deltas);
+  free(layer->weights_m);
+  free(layer->weights_v);
+  free(layer->biases_m);
+  free(layer->biases_v);
 
   memset(layer, 0, sizeof(*layer));
 }
@@ -155,7 +178,12 @@ int neuro_init(neuro_network *n, neuro_config config) {
     layer->outputs = calloc((size_t)config.neurons, sizeof(double));
     layer->preactivations = calloc((size_t)config.neurons, sizeof(double));
     layer->deltas = calloc((size_t)config.neurons, sizeof(double));
-    if(!layer->weights || !layer->biases || !layer->outputs || !layer->preactivations || !layer->deltas) goto fail;
+    layer->weights_m = calloc(weight_count, sizeof(double));
+    layer->weights_v = calloc(weight_count, sizeof(double));
+    layer->biases_m = calloc((size_t)config.neurons, sizeof(double));
+    layer->biases_v = calloc((size_t)config.neurons, sizeof(double));
+    if(!layer->weights || !layer->biases || !layer->outputs || !layer->preactivations || !layer->deltas ||
+       !layer->weights_m || !layer->weights_v || !layer->biases_m || !layer->biases_v) goto fail;
     limit = sqrt(6.0 / (double)(layer->inputs + layer->neurons));
     for(j = 0; j < weight_count; j++) layer->weights[j] = neuro_random(-limit, limit);
   }
@@ -166,7 +194,13 @@ int neuro_init(neuro_network *n, neuro_config config) {
   n->output_deltas = calloc((size_t)config.outputs, sizeof(double));
   n->input_buffer = calloc((size_t)config.inputs, sizeof(double));
   n->output_preactivations = calloc((size_t)config.outputs, sizeof(double));
-  if(!n->output_weights || !n->output_biases || !n->output_values || !n->output_deltas || !n->input_buffer || !n->output_preactivations) goto fail;
+  n->output_weights_m = calloc(output_weight_count, sizeof(double));
+  n->output_weights_v = calloc(output_weight_count, sizeof(double));
+  n->output_biases_m = calloc((size_t)config.outputs, sizeof(double));
+  n->output_biases_v = calloc((size_t)config.outputs, sizeof(double));
+  if(!n->output_weights || !n->output_biases || !n->output_values || !n->output_deltas || !n->input_buffer ||
+     !n->output_preactivations || !n->output_weights_m || !n->output_weights_v || !n->output_biases_m ||
+     !n->output_biases_v) goto fail;
   {
     size_t i;
     double limit = sqrt(6.0 / (double)(config.neurons + config.outputs));
@@ -184,8 +218,10 @@ fail:
 
 void neuro_free(neuro_network *n) {
   int i;
+
   if(!n) return;
   if(n->hidden) for(i = 0; i < n->config.layers; i++) neuro_free_layer(&n->hidden[i]);
+
   free(n->hidden);
   free(n->output_weights);
   free(n->output_biases);
@@ -193,6 +229,11 @@ void neuro_free(neuro_network *n) {
   free(n->output_deltas);
   free(n->input_buffer);
   free(n->output_preactivations);
+  free(n->output_weights_m);
+  free(n->output_weights_v);
+  free(n->output_biases_m);
+  free(n->output_biases_v);
+
   neuro_zero_network(n);
 }
 
@@ -221,7 +262,8 @@ static int neuro_forward(neuro_network *n, const double *input, double *output) 
   for(j = 0; j < n->config.outputs; j++) {
     double value = n->output_biases[j];
 
-    for(k = 0; k < n->config.neurons; k++) value += n->output_weights[(size_t)j * n->config.neurons + k] * last->outputs[k];
+    for(k = 0; k < n->config.neurons; k++) value += n->output_weights[(size_t)j * n->config.neurons + k] *
+                                                    last->outputs[k];
 
     n->output_preactivations[j] = value;
     n->output_values[j] = n->config.output_activation(value);
@@ -237,20 +279,41 @@ int neuro_predict(neuro_network *n, const double *input, double *output) {
 
 /* ==================== BACKPROPAGATION ==================== */
 
+#define NEURO_ADAM_BETA1 0.9
+#define NEURO_ADAM_BETA2 0.999
+#define NEURO_ADAM_EPSILON 1e-8
+
+static void neuro_update_parameter(double *parameter, double gradient, double *m, double *v, size_t step, double rate,
+                                   double weight_decay) {
+  double m_hat, v_hat;
+
+  *m = NEURO_ADAM_BETA1 * *m + (1.0 - NEURO_ADAM_BETA1) * gradient;
+  *v = NEURO_ADAM_BETA2 * *v + (1.0 - NEURO_ADAM_BETA2) * gradient * gradient;
+
+  /* Bias correction */
+  m_hat = *m / (1.0 - pow(NEURO_ADAM_BETA1, (double)step));
+  v_hat = *v / (1.0 - pow(NEURO_ADAM_BETA2, (double)step));
+
+  /* AdamW: decoupled weight decay */
+  *parameter -= rate * (m_hat / (sqrt(v_hat) + NEURO_ADAM_EPSILON) + weight_decay * *parameter);
+}
+
 static void neuro_backpropagate(neuro_network *n, const double *input, const double *expected) {
   int layers = n->config.layers, neurons = n->config.neurons, outputs = n->config.outputs, j, l, k;
   neuro_layer *last = &n->hidden[layers - 1];
 
   /* Output layer deltas */
   for(j = 0; j < outputs; j++)
-    n->output_deltas[j] = (n->output_values[j] - expected[j]) * n->config.output_activation_derivative(n->output_preactivations[j]);
+    n->output_deltas[j] = (n->output_values[j] - expected[j]) *
+                          n->config.output_activation_derivative(n->output_preactivations[j]);
 
   /* Hidden layer deltas */
   for(l = layers - 1; l >= 0; l--) {
     neuro_layer *layer = &n->hidden[l];
     for(j = 0; j < neurons; j++) {
       double error = 0.0;
-      if(l == layers - 1) for(k = 0; k < outputs; k++) error += n->output_weights[(size_t)k * neurons + j] * n->output_deltas[k];
+      if(l == layers - 1) for(k = 0; k < outputs; k++)
+        error += n->output_weights[(size_t)k * neurons + j] * n->output_deltas[k];
       else {
         neuro_layer *next = &n->hidden[l + 1];
         for(k = 0; k < neurons; k++) error += next->weights[(size_t)k * neurons + j] * next->deltas[k];
@@ -259,32 +322,76 @@ static void neuro_backpropagate(neuro_network *n, const double *input, const dou
     }
   }
 
-  /* Update output weights */
-  for(j = 0; j < outputs; j++) {
-    for(k = 0; k < neurons; k++) {
-      size_t index = (size_t)j * neurons + k;
-      n->output_weights[index] -= n->config.rate * n->output_deltas[j] * last->outputs[k];
-    }
-    n->output_biases[j] -= n->config.rate * n->output_deltas[j];
-  }
+  /* Update parameters */
+  if(n->config.optimiser == NEURO_ADAM || n->config.optimiser == NEURO_ADAMW) {
+    double weight_decay;
+    size_t step;
 
-  /* Update hidden weights */
-  for(l = 0; l < layers; l++) {
-    neuro_layer *layer = &n->hidden[l];
-    const double *previous = (l == 0) ? input : n->hidden[l - 1].outputs;
-    for(j = 0; j < neurons; j++) {
-      for(k = 0; k < layer->inputs; k++) {
-        size_t index = (size_t)j * layer->inputs + k;
-        layer->weights[index] -= n->config.rate * layer->deltas[j] * previous[k];
+    n->optimiser_step++;
+    step = n->optimiser_step;
+
+    weight_decay = n->config.optimiser == NEURO_ADAMW ? n->config.weight_decay : 0.0;
+
+    /* Output weights */
+    for(j = 0; j < outputs; j++) {
+      for(k = 0; k < neurons; k++) {
+        size_t index = (size_t)j * neurons + k;
+        neuro_update_parameter(&n->output_weights[index], n->output_deltas[j] * last->outputs[k],
+                               &n->output_weights_m[index], &n->output_weights_v[index], step, n->config.rate,
+                               weight_decay);
       }
-      layer->biases[j] -= n->config.rate * layer->deltas[j];
+
+      /* Output biases: no weight decay */
+      neuro_update_parameter(&n->output_biases[j], n->output_deltas[j], &n->output_biases_m[j], &n->output_biases_v[j],
+                             step, n->config.rate, 0.0);
+    }
+
+    /* Hidden layers */
+    for(l = 0; l < layers; l++) {
+      neuro_layer *layer = &n->hidden[l];
+      const double *previous = (l == 0) ? input : n->hidden[l - 1].outputs;
+
+      for(j = 0; j < neurons; j++) {
+        for(k = 0; k < layer->inputs; k++) {
+          size_t index = (size_t)j * layer->inputs + k;
+          neuro_update_parameter(&layer->weights[index], layer->deltas[j] * previous[k], &layer->weights_m[index],
+                                 &layer->weights_v[index], step, n->config.rate, weight_decay);
+        }
+
+        /* Hidden biases: no weight decay */
+        neuro_update_parameter(&layer->biases[j], layer->deltas[j], &layer->biases_m[j], &layer->biases_v[j], step,
+                               n->config.rate, 0.0);
+      }
+    }
+
+  } else {
+    /* SGD */
+
+    /* Update output weights */
+    for(j = 0; j < outputs; j++) {
+      for(k = 0; k < neurons; k++)
+        n->output_weights[(size_t)j * neurons + k] -= n->config.rate * n->output_deltas[j] * last->outputs[k];
+      n->output_biases[j] -= n->config.rate * n->output_deltas[j];
+    }
+
+    /* Update hidden weights */
+    for(l = 0; l < layers; l++) {
+      neuro_layer *layer = &n->hidden[l];
+      const double *previous = (l == 0) ? input : n->hidden[l - 1].outputs;
+
+      for(j = 0; j < neurons; j++) {
+        for(k = 0; k < layer->inputs; k++)
+          layer->weights[(size_t)j * layer->inputs + k] -= n->config.rate * layer->deltas[j] * previous[k];
+        layer->biases[j] -= n->config.rate * layer->deltas[j];
+      }
     }
   }
 }
 
 /* ==================== BATCH TRAINING ==================== */
 
-int neuro_train(neuro_network *n, const double *inputs, const double *expected_outputs, int samples, int epochs, neuro_log_fn log_function) {
+int neuro_train(neuro_network *n, const double *inputs, const double *expected_outputs, int samples, int epochs,
+                neuro_log_fn log_function) {
   int input_count, output_count, epoch, s, j, *indices;
   if(!n || !inputs || !expected_outputs || samples <= 0 || epochs <= 0) return 0;
   input_count = n->config.inputs;
@@ -320,7 +427,8 @@ int neuro_train(neuro_network *n, const double *inputs, const double *expected_o
   return 1;
 }
 
-int neuro_trainInfinite(neuro_network *n, const double *inputs, const double *expected_outputs, int samples, neuro_log_fn log_function) {
+int neuro_trainInfinite(neuro_network *n, const double *inputs, const double *expected_outputs, int samples,
+                        neuro_log_fn log_function) {
   int input_count, output_count, epoch, s, j, *indices;
   if(!n || !inputs || !expected_outputs || samples <= 0) return 0;
   input_count = n->config.inputs;
@@ -370,13 +478,19 @@ int neuro_save(const neuro_network *n, const char *path) {
   FILE *file;
   static const unsigned char magic[4] = {'N', 'E', 'U', 'R'};
   uint32_t version = NEURO_VERSION;
-  int success, l;
+  uint64_t optimiser_step;
+  int optimiser, success, l;
   size_t output_weights;
 
   if(!n || !path || !n->hidden) return 0;
+
   file = fopen(path, "wb");
   if(!file) return 0;
 
+  optimiser = (int)n->config.optimiser;
+  optimiser_step = (uint64_t)n->optimiser_step;
+
+  /* Header and configuration */
   success = fwrite(magic, 1, sizeof(magic), file) == sizeof(magic) &&
             fwrite(&version, sizeof(version), 1, file) == 1 &&
             fwrite(&n->config.neurons, sizeof(int), 1, file) == 1 &&
@@ -384,35 +498,53 @@ int neuro_save(const neuro_network *n, const char *path) {
             fwrite(&n->config.inputs, sizeof(int), 1, file) == 1 &&
             fwrite(&n->config.outputs, sizeof(int), 1, file) == 1 &&
             fwrite(&n->config.rate, sizeof(double), 1, file) == 1 &&
-            fwrite(&n->config.decay, sizeof(double), 1, file) == 1;
+            fwrite(&n->config.decay, sizeof(double), 1, file) == 1 &&
+            fwrite(&n->config.weight_decay, sizeof(double), 1, file) == 1 &&
+            fwrite(&optimiser, sizeof(int), 1, file) == 1 &&
+            fwrite(&optimiser_step, sizeof(uint64_t), 1, file) == 1;
 
+  /* Hidden layers */
   for(l = 0; success && l < n->config.layers; l++) {
     const neuro_layer *layer = &n->hidden[l];
-    size_t weights = (size_t)layer->inputs * layer->neurons;
+    size_t weights = (size_t)layer->inputs * (size_t)layer->neurons;
 
-    success = neuro_write_array(file, layer->weights, weights) && neuro_write_array(file, layer->biases, layer->neurons);
+    success = neuro_write_array(file, layer->weights, weights) &&
+              neuro_write_array(file, layer->biases, (size_t)layer->neurons) &&
+              neuro_write_array(file, layer->weights_m, weights) &&
+              neuro_write_array(file, layer->weights_v, weights) &&
+              neuro_write_array(file, layer->biases_m, (size_t)layer->neurons) &&
+              neuro_write_array(file, layer->biases_v, (size_t)layer->neurons);
   }
 
-  output_weights = (size_t)n->config.neurons * n->config.outputs;
+  /* Output layer */
+  output_weights = (size_t)n->config.neurons * (size_t)n->config.outputs;
 
   if(success) success = neuro_write_array(file, n->output_weights, output_weights) &&
-                        neuro_write_array(file, n->output_biases, n->config.outputs);
+                        neuro_write_array(file, n->output_biases, (size_t)n->config.outputs) &&
+                        neuro_write_array(file, n->output_weights_m, output_weights) &&
+                        neuro_write_array(file, n->output_weights_v, output_weights) &&
+                        neuro_write_array(file, n->output_biases_m, (size_t)n->config.outputs) &&
+                        neuro_write_array(file, n->output_biases_v, (size_t)n->config.outputs);
 
   if(fclose(file) != 0) success = 0;
 
   return success;
 }
 
-int neuro_load(neuro_network *n, const char *path, neuro_activation_fn activation, neuro_derivative_fn activation_derivative,
-               neuro_activation_fn output_activation, neuro_derivative_fn output_activation_derivative) {
+int neuro_load(neuro_network *n, const char *path, neuro_activation_fn activation,
+               neuro_derivative_fn activation_derivative, neuro_activation_fn output_activation,
+               neuro_derivative_fn output_activation_derivative) {
   FILE *file;
   unsigned char magic[4];
   uint32_t version;
+  uint64_t optimiser_step;
+  int optimiser;
   neuro_config config;
   neuro_network loaded;
   int success = 0, l;
 
-  if(!n || !path || !activation || !activation_derivative) return 0;
+  if(!n || !path || !activation || !activation_derivative || !output_activation ||
+     !output_activation_derivative) return 0;
 
   neuro_zero_network(&loaded);
   memset(&config, 0, sizeof(config));
@@ -421,34 +553,42 @@ int neuro_load(neuro_network *n, const char *path, neuro_activation_fn activatio
   if(!file) return 0;
 
   /* Read header */
-  if(fread(magic, 1, sizeof(magic), file) != sizeof(magic) ||
-     memcmp(magic, "NEUR", 4) != 0 ||
-     fread(&version, sizeof(version), 1, file) != 1 ||
-     version != NEURO_VERSION)
-    goto done;
+  if(fread(magic, 1, sizeof(magic), file) != sizeof(magic) || memcmp(magic, "NEUR", 4) != 0 ||
+     fread(&version, sizeof(version), 1, file) != 1 || version != NEURO_VERSION) goto done;
 
   /* Read configuration */
-  if(fread(&config.neurons, sizeof(int), 1, file) != 1 || fread(&config.layers, sizeof(int), 1, file) != 1 ||
-     fread(&config.inputs, sizeof(int), 1, file) != 1 || fread(&config.outputs, sizeof(int), 1, file) != 1 ||
-     fread(&config.rate, sizeof(double), 1, file) != 1 || fread(&config.decay, sizeof(double), 1, file) != 1) goto done;
+  if(fread(&config.neurons, sizeof(int), 1, file) != 1 ||
+     fread(&config.layers, sizeof(int), 1, file) != 1 ||
+     fread(&config.inputs, sizeof(int), 1, file) != 1 ||
+     fread(&config.outputs, sizeof(int), 1, file) != 1 ||
+     fread(&config.rate, sizeof(double), 1, file) != 1 ||
+     fread(&config.decay, sizeof(double), 1, file) != 1 ||
+     fread(&config.weight_decay, sizeof(double), 1, file) != 1 ||
+     fread(&optimiser, sizeof(int), 1, file) != 1 ||
+     fread(&optimiser_step, sizeof(uint64_t), 1, file) != 1)
+    goto done;
 
+  if(optimiser < NEURO_SGD || optimiser > NEURO_ADAMW) goto done;
+  config.optimiser = (neuro_optimiser)optimiser;
   config.activation = activation;
   config.activation_derivative = activation_derivative;
   config.output_activation = output_activation;
   config.output_activation_derivative = output_activation_derivative;
 
   /* Validate configuration */
-  if(!neuro_valid_config(&config) || !isfinite(config.rate) || !isfinite(config.decay) || config.decay >= 1.0 || config.layers > 10000 ||
-     config.neurons > 100000 || config.inputs > 100000 || config.outputs > 100000) goto done;
+  if(!neuro_valid_config(&config) || !isfinite(config.rate) || !isfinite(config.decay) ||
+     !isfinite(config.weight_decay) || config.decay >= 1.0 || config.layers > 10000 || config.neurons > 100000 ||
+     config.inputs > 100000 || config.outputs > 100000 || optimiser_step > (uint64_t)SIZE_MAX) goto done;
 
   /* Prevent allocation-size overflow */
   if((size_t)config.inputs > (size_t)-1 / (size_t)config.neurons / sizeof(double) ||
      (size_t)config.neurons > (size_t)-1 / (size_t)config.neurons / sizeof(double) ||
-     (size_t)config.neurons > (size_t)-1 / (size_t)config.outputs / sizeof(double))
-    goto done;
+     (size_t)config.neurons > (size_t)-1 / (size_t)config.outputs / sizeof(double)) goto done;
 
   /* Initialise temporary network */
   if(!neuro_init(&loaded, config)) goto done;
+
+  loaded.optimiser_step = (size_t)optimiser_step;
 
   /* Read hidden layers */
   for(l = 0; l < config.layers; l++) {
@@ -456,8 +596,11 @@ int neuro_load(neuro_network *n, const char *path, neuro_activation_fn activatio
     size_t weights = (size_t)layer->inputs * (size_t)layer->neurons;
 
     if(!neuro_read_array(file, layer->weights, weights) ||
-       !neuro_read_array(file, layer->biases, (size_t)layer->neurons))
-      goto done;
+       !neuro_read_array(file, layer->biases, (size_t)layer->neurons) ||
+       !neuro_read_array(file, layer->weights_m, weights) ||
+       !neuro_read_array(file, layer->weights_v, weights) ||
+       !neuro_read_array(file, layer->biases_m, (size_t)layer->neurons) ||
+       !neuro_read_array(file, layer->biases_v, (size_t)layer->neurons) goto done;
   }
 
   /* Read output layer */
@@ -465,8 +608,11 @@ int neuro_load(neuro_network *n, const char *path, neuro_activation_fn activatio
     size_t weights = (size_t)config.neurons * (size_t)config.outputs;
 
     if(!neuro_read_array(file, loaded.output_weights, weights) ||
-       !neuro_read_array(file, loaded.output_biases, (size_t)config.outputs))
-      goto done;
+       !neuro_read_array(file, loaded.output_biases, (size_t)config.outputs) ||
+       !neuro_read_array(file, loaded.output_weights_m, weights) ||
+       !neuro_read_array(file, loaded.output_weights_v, weights) ||
+       !neuro_read_array(file, loaded.output_biases_m, (size_t)config.outputs) ||
+       !neuro_read_array(file, loaded.output_biases_v, (size_t)config.outputs)) goto done;
   }
 
   /* Reject truncated or unexpected trailing data */
