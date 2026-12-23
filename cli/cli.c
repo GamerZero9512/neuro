@@ -335,7 +335,7 @@ int main(int argc, char **argv) {
            "             outputs: %d\n"
            "  initial learn rate: %g\n"
            "    learn decay rate: %g\n"
-           "    total parameters: %zu\n"
+           "    total parameters: %d\n"
            "           optimiser: %s\n"
            "   weight decay rate: %g\n",
       input, network.config.neurons, network.config.layers, network.config.inputs, network.config.outputs,

@@ -600,7 +600,7 @@ int neuro_load(neuro_network *n, const char *path, neuro_activation_fn activatio
        !neuro_read_array(file, layer->weights_m, weights) ||
        !neuro_read_array(file, layer->weights_v, weights) ||
        !neuro_read_array(file, layer->biases_m, (size_t)layer->neurons) ||
-       !neuro_read_array(file, layer->biases_v, (size_t)layer->neurons) goto done;
+       !neuro_read_array(file, layer->biases_v, (size_t)layer->neurons)) goto done;
   }
 
   /* Read output layer */
