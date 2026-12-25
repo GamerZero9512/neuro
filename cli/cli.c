@@ -168,12 +168,21 @@ int neuro_network_export_latex(const neuro_network *network, const char *activat
 
 char *modelFile = NULL;
 
+double best_loss = 999999999; /* Some arbitrary large value */
+
 int log_func(neuro_network *n, int epoch, int epochs, double loss, double rate, double error) {
-  if(epochs) printf("epoch %d/%d | loss %.12f | rate %.8f | error %.12f", epoch, epochs, loss, rate, error);
-  else       printf("epoch %d | loss %.12f | rate %.8f | error %.12f", epoch, loss, rate, error);
+  if(epochs) printf("epoch %d/%d | loss %.12f | rate %.8f | error %.12f", epoch + 1, epochs, loss, rate, error);
+  else       printf("epoch %d | loss %.12f | rate %.8f | error %.12f", epoch + 1, loss, rate, error);
+  if(!isfinite(loss)) { /* stop without saving */
+    fputc('\n', stdout);
+    return 0;
+  }
   if(epoch % 500 == 0) {
-    if(neuro_save(n, modelFile)) printf("  saved to '%s'", modelFile);
-    else                         printf("  failed to save '%s'", modelFile);
+    if(loss < best_loss) { /* don't overwrite a good model with a worse one */
+      best_loss = loss;
+      if(neuro_save(n, modelFile)) printf("  saved to '%s'", modelFile);
+      else                         printf("  failed to save '%s'", modelFile);
+    }
   }
   fputc('\n', stdout);
   return 1;
@@ -374,6 +383,10 @@ int main(int argc, char **argv) {
         else if(!strcmp(output, "gelu"))     {activation = neuro_gelu;      derivative = neuro_gelu_derivative;     }
         else if(!strcmp(output, "silu"))     {activation = neuro_silu;      derivative = neuro_silu_derivative;     }
         else if(!strcmp(output, "mish"))     {activation = neuro_mish;      derivative = neuro_mish_derivative;     }
+        else {
+          fprintf(stderr, "unrecognised activation: '%s'\n", output);
+          return 1;
+        }
         break;
       case 'o':
         ARGP_GETARG
@@ -399,6 +412,10 @@ int main(int argc, char **argv) {
                                               output_derivative = neuro_silu_derivative;}
         else if(!strcmp(output, "mish"))     {output_activation = neuro_mish;
                                               output_derivative = neuro_mish_derivative;}
+        else {
+          fprintf(stderr, "unrecognised activation: '%s'\n", output);
+          return 1;
+        }
         break;
     ARGP_FINAL
     if(!input) {
@@ -506,7 +523,7 @@ int main(int argc, char **argv) {
     neuro_activation_fn activation = neuro_tanh, output_activation = neuro_linear;
     neuro_derivative_fn derivative = neuro_tanh_derivative, output_derivative = neuro_linear_derivative;
     double upper = 10, lower = -10;
-    int epochs = 0;
+    int epochs = 0, batches = 32, batches_unset = 1;
     size_t samples = 10000;
     ARGP_INITIAL
       case 'h':
@@ -522,6 +539,7 @@ int main(int argc, char **argv) {
                "  -u number        set upper bound of training samples\n"
                "  -l number        set lower bound of training samples\n"
                "  -e epochs        set the amount of training epochs\n"
+               "  -b batches       set the amount of samples per optimiser update\n"
                "\n"
                "note: activation must be one of: linear, relu, leakyrelu, sigmoid, tanh, softsign, elu, selu, gelu, "
                "silu, mish\n", argv[0]);
@@ -539,6 +557,10 @@ int main(int argc, char **argv) {
         else if(!strcmp(output, "gelu"))      { activation = neuro_gelu;      derivative = neuro_gelu_derivative;     }
         else if(!strcmp(output, "silu"))      { activation = neuro_silu;      derivative = neuro_silu_derivative;     }
         else if(!strcmp(output, "mish"))      { activation = neuro_mish;      derivative = neuro_mish_derivative;     }
+        else {
+          fprintf(stderr, "unrecognised activation: '%s'\n", output);
+          return 1;
+        }
         break;
       case 'o':
         ARGP_GETARG
@@ -564,6 +586,10 @@ int main(int argc, char **argv) {
                                               output_derivative = neuro_silu_derivative;}
         else if(!strcmp(output, "mish"))     {output_activation = neuro_mish;
                                               output_derivative = neuro_mish_derivative;}
+        else {
+          fprintf(stderr, "unrecognised activation: '%s'\n", output);
+          return 1;
+        }
         break;
       case 's':
         ARGP_GETARG
@@ -581,6 +607,11 @@ int main(int argc, char **argv) {
         ARGP_GETARG
         epochs = atoi(output);
         break;
+      case 'b':
+        ARGP_GETARG
+        batches = atoi(output);
+        batches_unset = 0;
+        break;
     ARGP_FINAL
     if(!input) {
       if(i >= argc) {
@@ -593,6 +624,7 @@ int main(int argc, char **argv) {
       fprintf(stderr, "error loading network\n");
       return 1;
     }
+    if(batches_unset && network.config.optimiser == NEURO_SGD) batches = 1;
     modelFile = input;
     if(argc - i != 1) {
       fprintf(stderr, (argc - i > 1) ? "too many expressions\n" : "expected an expression\n");
@@ -709,12 +741,12 @@ int main(int argc, char **argv) {
       printf("generated %zu training samples\n", samples);
 
       if(!epochs) {
-        if(!neuro_trainInfinite(&network, inputs, targets, (int)samples, log_func)) {
+        if(!neuro_trainInfinite(&network, inputs, targets, (int)samples, batches, log_func)) {
           fprintf(stderr, "training failed\n");
           goto cleanup;
         }
       } else {
-        if(!neuro_train(&network, inputs, targets, (int)samples, epochs, log_func)) {
+        if(!neuro_train(&network, inputs, targets, (int)samples, epochs, batches, log_func)) {
           fprintf(stderr, "training failed\n");
           goto cleanup;
         }
@@ -743,7 +775,7 @@ int main(int argc, char **argv) {
       return success ? 0 : 1;
     }
   } else {
-    fprintf(stderr, "invalid operation: '%s'\n", argv[1]);
+    fprintf(stderr, "invalid operation: '%s'\ntry '%s help' for help\n", argv[1], argv[0]);
     return 1;
   }
   return 0;
