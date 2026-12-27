@@ -44,6 +44,3 @@ git clone https://github.com/GamerZero9512/neuro.git
 cd neuro
 sudo compak -p . -i neuro.tar.xz
 ```
-
-## Dependencies
-- [tinyexpr](https://github.com/codeplea/tinyexpr) for the CLI
