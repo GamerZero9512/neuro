@@ -3,6 +3,8 @@ CC ?= cc
 PREFIX ?= /usr
 DESTDIR ?=
 
+CFLAGS ?= -O2 -Wall -Wextra
+
 ifeq ($(OS),Windows_NT)
 	TARGET ?= neuro.exe
 else
@@ -12,7 +14,7 @@ endif
 .PHONY: clean install
 
 $(TARGET): cli/cli.c
-	$(CC) -O2 -Wall -Wextra -o $(TARGET) -Icli -I. cli/cli.c cli/tinyexpr.c -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TARGET) -Icli -I. cli/cli.c cli/tinyexpr.c -lm
 
 install:
 	install -Dm755 neuro $(DESTDIR)$(PREFIX)/bin/neuro
