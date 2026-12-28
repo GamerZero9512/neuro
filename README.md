@@ -29,18 +29,11 @@ For example, to train a network to approximate sin(x) over the range [-π, π]:
 neuro train -a tanh -o linear -s 10000 -u 3.14159265 -l -3.14159265 sine.bin 'sin(x0)'
 ```
 
-Run `neuro help` for a list of commands and options.
+Run `neuro help` or check the manpages for a list of commands and options.
 
 ## Compile from source
 ```sh
 git clone https://github.com/GamerZero9512/neuro.git
 cd neuro
 make
-```
-
-## Install with [compak](https://github.com/GamerZero9512/compak)
-```sh
-git clone https://github.com/GamerZero9512/neuro.git
-cd neuro
-sudo compak -p . -i neuro.tar.xz
 ```
