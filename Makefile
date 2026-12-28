@@ -2,6 +2,7 @@ CC ?= cc
 
 PREFIX ?= /usr
 DESTDIR ?=
+MANDIR ?= $(PREFIX)/share/man
 
 CFLAGS ?= -O2 -Wall -Wextra
 
@@ -19,6 +20,8 @@ $(TARGET): cli/cli.c
 install:
 	install -Dm755 neuro $(DESTDIR)$(PREFIX)/bin/neuro
 	install -Dm644 neuro.h $(DESTDIR)$(PREFIX)/include/neuro.h
+	install -Dm644 man/neuro.1 $(DESTDIR)$(MANDIR)/man1/neuro.1
+	install -Dm644 man/neuro.3 $(DESTDIR)$(MANDIR)/man3/neuro.3
 
 clean:
 	rm -f $(TARGET)

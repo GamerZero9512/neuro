@@ -1,0 +1,291 @@
+.TH NEURO 3 "December 2026" "neuro 1.1.1" "Library Functions"
+.SH NAME
+neuro \- single-header neural network library for C
+.SH SYNOPSIS
+.nf
+#define NEURO_IMPLEMENTATION
+#include "neuro.h"
+.fi
+.SH DESCRIPTION
+.B neuro
+is a single-header neural network library written in C.
+It provides functions for initialising, training, evaluating, saving and loading configurable feedforward neural networks.
+.PP
+The library supports multiple hidden layers, configurable activation functions, batch training, stochastic gradient descent, Adam and AdamW optimisers.
+.PP
+To use the library, include
+.B neuro.h
+in a C source file and define
+.B NEURO_IMPLEMENTATION
+in exactly one translation unit.
+Other source files may include the header without defining the macro.
+.SH DATA TYPES
+.SS neuro_activation_fn
+.nf
+typedef double (*neuro_activation_fn)(double);
+.fi
+A function pointer representing an activation function.
+.SS neuro_derivative_fn
+.nf
+typedef double (*neuro_derivative_fn)(double);
+.fi
+A function pointer representing the derivative of an activation function.
+.SS neuro_optimiser
+An enumeration identifying the optimiser used during training.
+.TP
+.B NEURO_SGD
+Stochastic gradient descent.
+.TP
+.B NEURO_ADAM
+Adam optimiser.
+.TP
+.B NEURO_ADAMW
+AdamW optimiser with decoupled weight decay.
+.SS neuro_config
+Configuration structure used to initialise a network.
+.PP
+The structure contains the following members:
+.TP
+.B int neurons
+Number of neurons in each hidden layer.
+.TP
+.B int layers
+Number of hidden layers.
+.TP
+.B int inputs
+Number of input values.
+.TP
+.B int outputs
+Number of output values.
+.TP
+.B double rate
+Initial learning rate.
+.TP
+.B double decay
+Learning-rate decay rate.
+.TP
+.B double weight_decay
+Weight-decay rate used by AdamW.
+.TP
+.B neuro_activation_fn activation
+Hidden-layer activation function.
+.TP
+.B neuro_derivative_fn activation_derivative
+Derivative of the hidden-layer activation function.
+.TP
+.B neuro_activation_fn output_activation
+Output-layer activation function.
+.TP
+.B neuro_derivative_fn output_activation_derivative
+Derivative of the output-layer activation function.
+.TP
+.B neuro_optimiser optimiser
+Optimiser used during training.
+.SS neuro_network
+Structure representing a neural network.
+It contains the network configuration, layer data, weights, biases, intermediate values and optimiser state.
+Its members should generally be managed through the library functions rather than modified directly.
+.SS neuro_train_result
+Structure containing training statistics:
+.TP
+.B int epochs
+Number of epochs completed.
+.TP
+.B int samples
+Number of training samples.
+.TP
+.B double loss
+Training loss.
+.TP
+.B double error
+Training error.
+.PP
+This structure is declared in the public header; the training functions documented below do not currently return it.
+.SS neuro_log_fn
+.nf
+typedef int (*neuro_log_fn)(
+    neuro_network *,
+    int,
+    int,
+    double,
+    double,
+    double
+);
+.fi
+Callback invoked during training.
+Its arguments are, in order:
+.IP \(bu 2
+The network being trained.
+.IP \(bu 2
+The current epoch.
+.IP \(bu 2
+The total number of epochs, or zero for infinite training.
+.IP \(bu 2
+Average loss for the epoch.
+.IP \(bu 2
+Current learning rate.
+.IP \(bu 2
+Average error for the epoch.
+.PP
+Returning a non-zero value continues training. Returning zero stops training.
+.SH ACTIVATION FUNCTIONS
+The library provides the following activation functions and their derivatives:
+.TP
+.B neuro_linear
+Linear activation.
+.TP
+.B neuro_relu
+Rectified linear unit.
+.TP
+.B neuro_leakyrelu
+Leaky rectified linear unit.
+.TP
+.B neuro_sigmoid
+Sigmoid activation.
+.TP
+.B neuro_tanh
+Hyperbolic tangent activation.
+.TP
+.B neuro_softsign
+Softsign activation.
+.TP
+.B neuro_elu
+Exponential linear unit.
+.TP
+.B neuro_selu
+Scaled exponential linear unit.
+.TP
+.B neuro_gelu
+Gaussian error linear unit approximation.
+.TP
+.B neuro_silu
+Sigmoid linear unit.
+.TP
+.B neuro_mish
+Mish activation.
+.PP
+Each function has a corresponding
+.B _derivative
+function, for example
+.B neuro_tanh_derivative
+and
+.BR neuro_gelu_derivative .
+.PP
+Activation functions and their derivatives are supplied through
+.B neuro_config
+when initialising a network.
+.SH FUNCTIONS
+.SS Network management
+.TP
+.BI "int neuro_init(neuro_network *" network ", neuro_config " config );
+Initialise a neural network using the supplied configuration.
+Returns non-zero on success and zero on failure.
+.TP
+.BI "void neuro_free(neuro_network *" network );
+Free the resources allocated to a network and reset its state.
+.SS Prediction
+.TP
+.BI "int neuro_predict(neuro_network *" network ", const double *" input ", double *" output );
+Evaluate a network using the supplied input values.
+The input array must contain the number of elements specified by
+.BR neuro_config.inputs .
+The output array must have space for the number of elements specified by
+.BR neuro_config.outputs .
+Returns non-zero on success and zero on failure.
+.SS Training
+.TP
+.BI "int neuro_train(neuro_network *" network ", const double *" inputs ", const double *" expected_outputs ", int " samples ", int " epochs ", int " batch_size ", neuro_log_fn " log_function );
+Train a network using the supplied training data.
+.TP
+.BI "int neuro_trainInfinite(neuro_network *" network ", const double *" inputs ", const double *" expected_outputs ", int " samples ", int " batch_size ", neuro_log_fn " log_function );
+Train a network without a fixed epoch limit.
+Training can be stopped through the logging callback or when the learning rate becomes sufficiently small.
+.PP
+Training data is supplied as contiguous arrays.
+Each sample occupies
+.B neuro_config.inputs
+consecutive elements in the input array and
+.B neuro_config.outputs
+consecutive elements in the expected-output array.
+.PP
+The batch size determines how many samples are accumulated before optimiser updates are applied.
+.PP
+Both functions return non-zero on successful completion and zero on failure or when the logging callback requests termination.
+.SS Persistence
+.TP
+.BI "int neuro_save(const neuro_network *" network ", const char *" path );
+Save a network and its optimiser state to
+.IR path .
+Returns non-zero on success and zero on failure.
+.TP
+.BI "int neuro_load(neuro_network *" network ", const char *" path ", neuro_activation_fn " activation ", neuro_derivative_fn " activation_derivative ", neuro_activation_fn " output_activation ", neuro_derivative_fn " output_activation_derivative );
+Load a previously saved network from
+.IR path .
+Activation functions and their derivatives must be supplied because function pointers are not stored in the network file.
+.PP
+The destination network must be zero-initialised or already be a valid network before calling this function.
+On success, its previous contents are replaced by the loaded network.
+Returns non-zero on success and zero on failure.
+.SH EXAMPLE
+The following program initialises a network, performs a prediction and frees its resources.
+.PP
+.nf
+.RS
+#include <stdio.h>
+#include "neuro.h"
+
+int main(void) {
+    neuro_network network = {0};
+    neuro_config config = {0};
+    double input[] = {0.5};
+    double output[1];
+
+    config.neurons = 8;
+    config.layers = 2;
+    config.inputs = 1;
+    config.outputs = 1;
+    config.rate = 0.001;
+    config.decay = 0.0;
+    config.weight_decay = 0.0;
+    config.activation = neuro_tanh;
+    config.activation_derivative = neuro_tanh_derivative;
+    config.output_activation = neuro_linear;
+    config.output_activation_derivative = neuro_linear_derivative;
+    config.optimiser = NEURO_ADAM;
+
+    if(!neuro_init(&network, config)) {
+        fprintf(stderr, "Failed to initialise network\\n");
+        return 1;
+    }
+
+    if(!neuro_predict(&network, input, output)) {
+        fprintf(stderr, "Prediction failed\\n");
+        neuro_free(&network);
+        return 1;
+    }
+
+    printf("%f\\n", output[0]);
+
+    neuro_free(&network);
+    return 0;
+}
+.RE
+.fi
+.PP
+Compile with the library implementation enabled in one source file and link against the math library:
+.PP
+.nf
+.RS
+cc -O2 -o example example.c -lm
+.RE
+.fi
+.SH FILES
+.TP
+.I /usr/include/neuro.h
+Public library header.
+.SH SEE ALSO
+.BR neuro (1)
+.SH AUTHORS
+Written by GamerZero9512.
+.SH LICENSE
+neuro is distributed under the MIT License.

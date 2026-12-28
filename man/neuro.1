@@ -1,0 +1,227 @@
+.TH NEURO 1 "December 2026" "neuro 1.1.1" "User Commands"
+.SH NAME
+neuro \- command-line neural network manager
+.SH SYNOPSIS
+.B neuro
+.I operation
+.RI [ flags ]
+.RI [ filename ]
+.SH DESCRIPTION
+.B neuro
+is a command-line neural network manager written in C.
+It provides tools to initialise, configure, train and run neural networks, as well as convert trained networks into LaTeX expressions.
+.PP
+The
+.B neuro
+library can also be used directly from C programs.
+See
+.BR neuro (3)
+for library documentation.
+.SH OPERATIONS
+.TP
+.B help
+Display general help information.
+.TP
+.B init
+Initialise a new neural network.
+.TP
+.B config
+Display the configuration of a saved neural network.
+.TP
+.B predict
+Run a saved neural network with the specified inputs.
+.TP
+.B expr
+Convert a saved neural network into a LaTeX expression.
+.TP
+.B train
+Train a neural network to approximate a mathematical expression.
+.SH COMMANDS
+.SS init
+.B neuro init
+.RI [ flags ]
+.I filename
+.PP
+Initialise a new network and save it to
+.IR filename .
+.TP
+.BR \-h
+Display help for this operation.
+.TP
+.BI \-n " neurons"
+Set the number of neurons in each hidden layer.
+.TP
+.BI \-l " layers"
+Set the number of hidden layers.
+.TP
+.BI \-i " inputs"
+Set the number of input values.
+.TP
+.BI \-o " outputs"
+Set the number of output values.
+.TP
+.BI \-r " rate"
+Set the initial learning rate.
+.TP
+.BI \-d " rate"
+Set the learning-rate decay rate.
+.TP
+.BI \-w " rate"
+Set the weight-decay rate for the Adam optimiser.
+.TP
+.BI \-O " optimiser"
+Select the optimiser. Supported values are
+.BR sgd ,
+.BR adam ,
+and
+.BR adamw .
+.TP
+.BI \-s " seed"
+Set the random seed used for parameter generation.
+.SS config
+.B neuro config
+.RI [ flags ]
+.I filename
+.PP
+Display the configuration of the network stored in
+.IR filename .
+.TP
+.BR \-h
+Display help for this operation.
+.SS predict
+.B neuro predict
+.RI [ flags ]
+.I filename
+.I inputs...
+.PP
+Run the network stored in
+.I filename
+using the supplied input values.
+.TP
+.BR \-h
+Display help for this operation.
+.TP
+.BI \-a " activation"
+Select the hidden-layer activation function.
+.TP
+.BI \-o " activation"
+Select the output-layer activation function.
+.PP
+Supported activation functions are
+.BR linear ,
+.BR relu ,
+.BR leakyrelu ,
+.BR sigmoid ,
+.BR tanh ,
+.BR softsign ,
+.BR elu ,
+.BR selu ,
+.BR gelu ,
+.BR silu ,
+and
+.BR mish .
+.SS expr
+.B neuro expr
+.RI [ flags ]
+.I filename
+.PP
+Convert the network stored in
+.I filename
+into a LaTeX expression.
+.TP
+.BR \-h
+Display help for this operation.
+.TP
+.BI \-a " activation"
+Select the hidden-layer activation function.
+.TP
+.BI \-O " activation"
+Select the output-layer activation function.
+.TP
+.BI \-o " filename"
+Write the generated expression to
+.I filename
+instead of the default output destination.
+.SS train
+.B neuro train
+.RI [ flags ]
+.I filename
+.I expression
+.PP
+Train a network to approximate the supplied mathematical
+.IR expression ,
+saving the resulting network to
+.IR filename .
+.TP
+.BR \-h
+Display help for this operation.
+.TP
+.BI \-a " activation"
+Select the hidden-layer activation function.
+.TP
+.BI \-o " activation"
+Select the output-layer activation function.
+.TP
+.BI \-s " samples"
+Set the number of training samples.
+.TP
+.BI \-u " number"
+Set the upper bound of the training sample range.
+.TP
+.BI \-l " number"
+Set the lower bound of the training sample range.
+.TP
+.BI \-e " epochs"
+Set the number of training epochs.
+.TP
+.BI \-b " batches"
+Set the number of samples per optimiser update.
+.PP
+Supported activation functions are the same as those listed under
+.BR predict .
+.SH EXAMPLES
+Initialise a network:
+.PP
+.nf
+.RS
+neuro init -n 16 -l 2 -i 1 -o 1 model.bin
+.RE
+.fi
+.PP
+Display its configuration:
+.PP
+.nf
+.RS
+neuro config model.bin
+.RE
+.fi
+.PP
+Train a network to approximate the sine function:
+.PP
+.nf
+.RS
+neuro train -a tanh -o linear -s 10000 -u 3.14159265 -l -3.14159265 model.bin 'sin(x0)'
+.RE
+.fi
+.PP
+Display the result of a prediction:
+.PP
+.nf
+.RS
+neuro predict model.bin 0.5
+.RE
+.fi
+.PP
+Export the network as a LaTeX expression:
+.PP
+.nf
+.RS
+neuro expr model.bin
+.RE
+.fi
+.SH SEE ALSO
+.BR neuro (3)
+.SH AUTHORS
+Written by GamerZero9512.
+.SH LICENSE
+neuro is distributed under the MIT License.
