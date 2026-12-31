@@ -4,6 +4,7 @@ A single-header neural network library and CLI written in C.
 
 ![last commit](https://img.shields.io/github/last-commit/gamerzero9512/neuro?color=blue)
 [![MIT license](https://img.shields.io/badge/license-MIT-yellow)](https://raw.githubusercontent.com/GamerZero9512/neuro/refs/heads/main/LICENSE)
+[![commits since latest release](https://img.shields.io/github/commits-since/GamerZero9512/neuro/latest)](https://github.com/GamerZero9512/neuro/releases)
 
 ## Library Features
 - Configurable network architecture
